@@ -48,7 +48,9 @@ class FakeTransport implements FarosTransport {
 
   @override
   Future<FarosReadChunk> read(int maxBytes) async {
-    await Future<void>.delayed(const Duration(milliseconds: 1));
+    if (queue.isEmpty) {
+      await Future<void>.delayed(const Duration(milliseconds: 1));
+    }
     final size = [maxBytes, queue.length, 17].reduce((a, b) => a < b ? a : b);
     final bytes = Uint8List.fromList(queue.sublist(0, size));
     queue.removeRange(0, size);
@@ -69,7 +71,7 @@ FarosSession session(FakeTransport transport, List<FarosReceivedPacket> packets,
       onPacket: packets.add,
       onClosed: closed,
       commandTimeout: const Duration(milliseconds: 500),
-      streamTimeout: const Duration(milliseconds: 200),
+      streamTimeout: Duration(milliseconds: transport.sendFrames ? 2000 : 100),
       stopTimeout: const Duration(milliseconds: 100),
       stopQuietPeriod: const Duration(milliseconds: 10),
     );

@@ -49,16 +49,16 @@ class Recorder {
           _isRecording = true;
           _subscription = inputStream.listen(
             (value) => sink.writeln(_formatSensorValue(value)),
-            onDone: _stopFromStream,
+            onDone: () => _stopFromStream(sink),
             onError: (Object error, StackTrace stack) {
               debugPrint('Recording error: $error');
-              _stopFromStream();
+              _stopFromStream(sink);
             },
           );
           // Observe asynchronous sink errors as well as flush errors.
           unawaited(sink.done.then<void>((_) {}, onError: (Object error, StackTrace stack) {
             debugPrint('Recording sink error: $error');
-            if (identical(_sink, sink)) _stopFromStream();
+            _stopFromStream(sink);
           }));
           return file;
         } catch (_) {
@@ -69,32 +69,37 @@ class Recorder {
         }
       });
 
-  void _stopFromStream() {
-    unawaited(stop().catchError((Object error, StackTrace stack) {
+  void _stopFromStream(IOSink completedSink) {
+    // An event from a previous file must not stop a newly opened recording.
+    unawaited(_serialize(() async {
+      if (identical(_sink, completedSink)) await _stopInternal();
+    }).catchError((Object error, StackTrace stack) {
       debugPrint('Recording stop error: $error');
     }));
   }
 
   /// Completes after cancellation, flushing and closing the file.
-  Future<void> stop() => _serialize(() async {
-        if (!_isRecording) return;
-        _isRecording = false;
-        final subscription = _subscription;
-        final sink = _sink;
-        _subscription = null;
-        _sink = null;
+  Future<void> stop() => _serialize(_stopInternal);
+
+  Future<void> _stopInternal() async {
+    if (!_isRecording) return;
+    _isRecording = false;
+    final subscription = _subscription;
+    final sink = _sink;
+    _subscription = null;
+    _sink = null;
+    try {
+      await subscription?.cancel();
+    } finally {
+      if (sink != null) {
         try {
-          await subscription?.cancel();
+          await sink.flush();
         } finally {
-          if (sink != null) {
-            try {
-              await sink.flush();
-            } finally {
-              await sink.close();
-            }
-          }
+          await sink.close();
         }
-      });
+      }
+    }
+  }
 
   String _formatSensorValue(SensorValue value) {
     final values = <String>[

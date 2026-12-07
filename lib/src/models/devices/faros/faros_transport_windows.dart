@@ -36,13 +36,20 @@ Future<FarosTransport> openFarosTransport(String port) async {
   }
 }
 
+final class _ComWorkerTerminated implements Exception {
+  const _ComWorkerTerminated(this.message);
+  final String message;
+  @override
+  String toString() => message;
+}
+
 Future<List<dynamic>> _nextResponse(StreamIterator<dynamic> iterator) async {
   if (!await iterator.moveNext()) {
-    throw StateError('COM worker terminated.');
+    throw const _ComWorkerTerminated('COM worker terminated.');
   }
   final message = iterator.current;
   if (message is! List || message.isEmpty) {
-    throw StateError('COM worker terminated.');
+    throw const _ComWorkerTerminated('COM worker terminated.');
   }
   if (message.first == 'error') {
     throw StateError(message[1].toString());
@@ -50,7 +57,7 @@ Future<List<dynamic>> _nextResponse(StreamIterator<dynamic> iterator) async {
   if (message.first != 'ready' &&
       message.first != 'ok' &&
       message.first != 'read') {
-    throw StateError('COM worker failed: $message');
+    throw _ComWorkerTerminated('COM worker failed: $message');
   }
   return message;
 }
@@ -63,14 +70,20 @@ final class _WindowsTransport implements FarosTransport {
   final SendPort _commands;
   bool _closed = false;
   bool _busy = false;
+  bool _terminated = false;
 
   Future<List<dynamic>> _request(String command, [Object? argument]) async {
-    if (_closed) throw StateError('COM transport is closed.');
+    if (_closed || _terminated) {
+      throw StateError('COM transport is closed.');
+    }
     if (_busy) throw StateError('Concurrent COM operations are not supported.');
     _busy = true;
     try {
       _commands.send([command, argument]);
       return await _nextResponse(_iterator);
+    } on _ComWorkerTerminated {
+      _terminated = true;
+      rethrow;
     } finally {
       _busy = false;
     }
@@ -98,7 +111,7 @@ final class _WindowsTransport implements FarosTransport {
   Future<void> close() async {
     if (_closed) return;
     try {
-      await _request('close');
+      if (!_terminated) await _request('close');
     } finally {
       _closed = true;
       await _iterator.cancel();
@@ -203,7 +216,7 @@ final class _NativeCom {
   static _NativeCom open(String name) {
     final port = _NativeCom._();
     // Extended path also supports COM10 and higher.
-    final path = (r'\\.\' + name).toNativeUtf16();
+    final path = (r'\\.\' + name).toNativeUtf16(allocator: calloc);
     try {
       port._handle = port._createFile(
         path, 0xc0000000, 0, nullptr, 3, 0, 0,
