@@ -21,6 +21,8 @@ import 'src/managers/wearable_disconnect_notifier.dart';
 import 'src/models/capabilities/stereo_device.dart';
 import 'src/models/capabilities/system_device.dart';
 import 'src/models/devices/discovered_device.dart';
+import 'src/models/devices/faros/faros_transport.dart';
+import 'src/models/devices/faros/faros_wearable.dart';
 import 'src/models/devices/open_ring_factory.dart';
 import 'src/models/devices/wearable.dart';
 
@@ -28,6 +30,7 @@ export 'package:open_earable_protocols/open_earable_protocols.dart'
     show AudioResponseConfig, AudioResponseResult;
 
 export 'src/models/devices/discovered_device.dart';
+export 'src/models/devices/faros/faros_wearable.dart';
 export 'src/models/devices/wearable.dart';
 export 'src/models/devices/cosinuss_one.dart';
 export 'src/models/devices/open_earable_v1.dart';
@@ -263,6 +266,40 @@ class WearableManager {
     }
   }
 
+  /// Select an already paired Windows SPP port. Never enters the BLE path.
+  Future<Wearable> connectFaros(String portName) async {
+    final port = normalizeFarosPort(portName);
+    final id = 'faros:$port';
+    if (_connectedIds.contains(id)) throw AlreadyConnectedException();
+    final pending = _connectionFuturesByDeviceId[id];
+    if (pending != null) return pending;
+
+    final connection = _connectFaros(port, id);
+    _connectionFuturesByDeviceId[id] = connection;
+    try {
+      return await connection;
+    } finally {
+      if (identical(_connectionFuturesByDeviceId[id], connection)) {
+        _connectionFuturesByDeviceId.remove(id);
+      }
+    }
+  }
+
+  Future<Wearable> _connectFaros(String port, String id) async {
+    final wearable = await FarosWearable.connect(port);
+    if (wearable.isClosed) {
+      throw StateError(wearable.failure ?? 'Faros disconnected during connect.');
+    }
+    _registerConnectedWearable(id, wearable);
+    return wearable;
+  }
+
+  void _registerConnectedWearable(String id, Wearable wearable) {
+    _connectedIds.add(id);
+    wearable.addDisconnectListener(() => _connectedIds.remove(id));
+    _connectStreamController.add(wearable);
+  }
+
   Future<Wearable> _connectToDevice(
     DiscoveredDevice device, {
     required Set<ConnectionOption> options,
@@ -285,12 +322,7 @@ class WearableManager {
           Wearable wearable =
               await wearableFactory.createFromDevice(device, options: options);
 
-          _connectedIds.add(device.id);
-          wearable.addDisconnectListener(() {
-            _connectedIds.remove(device.id);
-          });
-
-          _connectStreamController.add(wearable);
+          _registerConnectedWearable(device.id, wearable);
           return wearable;
         } else {
           logger.d("'$wearableFactory' does not support '$device'");

@@ -6,74 +6,102 @@ import 'package:open_earable_flutter/open_earable_flutter.dart';
 
 class Recorder {
   final List<String> _columns;
+  final List<String> Function(SensorValue)? _extraValues;
   IOSink? _sink;
   StreamSubscription<SensorValue>? _subscription;
+  Future<void> _operations = Future<void>.value();
   bool _isRecording = false;
 
   Recorder({
     required List<String> columns,
-  }) : _columns = ['timestamp', ...columns];
+    List<String> extraColumns = const [],
+    List<String> Function(SensorValue)? extraValues,
+  })  : _columns = ['timestamp', ...columns, ...extraColumns],
+        _extraValues = extraValues {
+    if (extraColumns.isNotEmpty && extraValues == null) {
+      throw ArgumentError('Extra recording columns require a value extractor.');
+    }
+  }
 
-  /// Starts the recording process.
-  /// It writes sensor data to a file at the specified [filepath].
-  /// If [append] is true, it appends to the existing file; otherwise, it creates a new file.
-  /// Returns the [File] object for the recorded file.
-  /// Throws an exception if recording is already in progress.
+  // Serialize starts and stops so a late stop cannot close a new file.
+  Future<T> _serialize<T>(Future<T> Function() operation) {
+    final next = _operations.then((_) => operation());
+    _operations = next.then<void>((_) {}, onError: (Object _, StackTrace __) {});
+    return next;
+  }
+
   Future<File> start({
     required String filepath,
     required Stream<SensorValue> inputStream,
     bool append = false,
-  }) async {
-    if (_isRecording) throw Exception('Recording is already in progress.');
+  }) =>
+      _serialize(() async {
+        if (_isRecording) throw StateError('Recording is already in progress.');
+        final file = File(filepath);
+        await file.parent.create(recursive: true);
+        final exists = await file.exists();
+        final sink = file.openWrite(
+          mode: append && exists ? FileMode.append : FileMode.write,
+        );
+        try {
+          if (!append || !exists) sink.writeln(_columns.join(','));
+          _sink = sink;
+          _isRecording = true;
+          _subscription = inputStream.listen(
+            (value) => sink.writeln(_formatSensorValue(value)),
+            onDone: _stopFromStream,
+            onError: (Object error, StackTrace stack) {
+              debugPrint('Recording error: $error');
+              _stopFromStream();
+            },
+          );
+          // Observe asynchronous sink errors as well as flush errors.
+          unawaited(sink.done.then<void>((_) {}, onError: (Object error, StackTrace stack) {
+            debugPrint('Recording sink error: $error');
+            if (identical(_sink, sink)) _stopFromStream();
+          }));
+          return file;
+        } catch (_) {
+          _isRecording = false;
+          _sink = null;
+          await sink.close();
+          rethrow;
+        }
+      });
 
-    _isRecording = true;
-    final file = File(filepath);
-
-    await file.parent.create(recursive: true);
-
-    final exists = await file.exists();
-    _sink = file.openWrite(
-      mode: append && exists ? FileMode.append : FileMode.write,
-    );
-
-    if (!append || !exists) {
-      _sink!.writeln(_columns.join(','));
-    }
-
-    _subscription = inputStream.listen(
-      (SensorValue value) {
-        final row = _formatSensorValue(value);
-        _sink!.writeln(row);
-      },
-      onDone: stop,
-      onError: (error) {
-        debugPrint('Recording error: $error');
-        stop();
-      },
-    );
-
-    return file;
+  void _stopFromStream() {
+    unawaited(stop().catchError((Object error, StackTrace stack) {
+      debugPrint('Recording stop error: $error');
+    }));
   }
 
-  /// Stops the recording process.
-  void stop() async {
-    if (!_isRecording) return;
-    _isRecording = false;
-
-    await _subscription?.cancel();
-    await _sink?.flush();
-    await _sink?.close();
-
-    _subscription = null;
-    _sink = null;
-  }
+  /// Completes after cancellation, flushing and closing the file.
+  Future<void> stop() => _serialize(() async {
+        if (!_isRecording) return;
+        _isRecording = false;
+        final subscription = _subscription;
+        final sink = _sink;
+        _subscription = null;
+        _sink = null;
+        try {
+          await subscription?.cancel();
+        } finally {
+          if (sink != null) {
+            try {
+              await sink.flush();
+            } finally {
+              await sink.close();
+            }
+          }
+        }
+      });
 
   String _formatSensorValue(SensorValue value) {
     final values = <String>[
       value.timestamp.toString(),
       ...value.valueStrings,
+      ...?_extraValues?.call(value),
     ];
-
     return values.join(',');
   }
 }
