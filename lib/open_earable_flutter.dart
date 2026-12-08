@@ -23,6 +23,7 @@ import 'src/models/capabilities/system_device.dart';
 import 'src/models/devices/discovered_device.dart';
 import 'src/models/devices/faros/faros_transport.dart';
 import 'src/models/devices/faros/faros_wearable.dart';
+import 'src/models/devices/ble_heart_rate_factory.dart';
 import 'src/models/devices/open_ring_factory.dart';
 import 'src/models/devices/wearable.dart';
 
@@ -126,6 +127,7 @@ class WearableManager {
     DevKitFactory(),
     OpenRingFactory(),
     EsenseFactory(),
+    BleHeartRateFactory(),
   ];
 
   factory WearableManager() {
