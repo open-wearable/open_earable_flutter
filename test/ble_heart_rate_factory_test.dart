@@ -59,6 +59,7 @@ class FakeGatt extends Fake implements BleGattManager {
 }
 
 void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
   final device = DiscoveredDevice(
     id: 'test-watch',
     name: 'Test Watch',
