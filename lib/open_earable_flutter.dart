@@ -25,6 +25,7 @@ import 'src/models/devices/faros/faros_transport.dart';
 import 'src/models/devices/faros/faros_wearable.dart';
 import 'src/models/devices/ble_heart_rate_factory.dart';
 import 'src/models/devices/open_ring_factory.dart';
+import 'src/models/devices/galaxy_watch_factory.dart';
 import 'src/models/devices/wearable.dart';
 
 export 'package:open_earable_protocols/open_earable_protocols.dart'
@@ -127,6 +128,7 @@ class WearableManager {
     DevKitFactory(),
     OpenRingFactory(),
     EsenseFactory(),
+    GalaxyWatchFactory(),
     BleHeartRateFactory(),
   ];
 

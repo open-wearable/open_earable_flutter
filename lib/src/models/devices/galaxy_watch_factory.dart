@@ -1,0 +1,230 @@
+import 'dart:async';
+
+import 'package:universal_ble/universal_ble.dart';
+
+import '../../../open_earable_flutter.dart' show logger;
+import '../../managers/ble_gatt_manager.dart';
+import '../capabilities/battery_level.dart';
+import '../capabilities/sensor.dart';
+import '../capabilities/sensor_configuration.dart';
+import '../capabilities/sensor_configuration_manager.dart';
+import '../capabilities/sensor_manager.dart';
+import '../wearable_factory.dart';
+import 'discovered_device.dart';
+import 'galaxy_watch_protocol.dart';
+import 'wearable.dart';
+
+/// Matches the custom research bridge, never an arbitrary Galaxy Watch name.
+/// The standard Heart Rate factory remains the fallback for Heart for Bluetooth.
+class GalaxyWatchFactory extends WearableFactory {
+  static final service = galaxyWatchUuid('0001');
+  static final control = galaxyWatchUuid('0006');
+  static final status = galaxyWatchUuid('0007');
+
+  @override
+  Set<String> get usedServiceUuids => {service};
+
+  @override
+  Future<bool> matches(DiscoveredDevice device, List<BleService> services) async {
+    return services.any((s) => s.uuid.toLowerCase() == service &&
+      s.characteristics.any((c) => c.uuid.toLowerCase() == control &&
+        c.properties.contains(CharacteristicProperty.write)) &&
+      s.characteristics.any((c) => c.uuid.toLowerCase() == status &&
+        c.properties.contains(CharacteristicProperty.notify)));
+  }
+
+  @override
+  Future<Wearable> createFromDevice(DiscoveredDevice device, {
+    Set<ConnectionOption> options = const {},
+  }) async {
+    final manager = bleManager;
+    final notifier = disconnectNotifier;
+    if (manager == null || notifier == null) {
+      throw StateError('Galaxy Watch factory not initialized');
+    }
+    final channels = <GalaxyWatchChannel>[];
+    final available = <String, bool>{};
+    for (final channel in GalaxyWatchChannel.values) {
+      final present = available[channel.uuid] ??= await manager.hasCharacteristic(
+        deviceId: device.id, serviceId: service, characteristicId: channel.uuid);
+      if (present) channels.add(channel);
+    }
+    final wearable = GalaxyWatchWearable(
+      name: device.name, deviceId: device.id, manager: manager,
+      disconnectNotifier: notifier, channels: channels,
+    );
+    await wearable.initialize();
+    return wearable;
+  }
+}
+
+class GalaxyWatchWearable extends Wearable
+    implements SensorManager, SensorConfigurationManager, BatteryLevelStatus {
+  GalaxyWatchWearable({
+    required super.name, required super.disconnectNotifier,
+    required this.deviceId, required BleGattManager manager,
+    required List<GalaxyWatchChannel> channels,
+  }) : _manager = manager {
+    _continuous = _WatchConfiguration('Continuous sensors (group)', _send, 0x01, 0x02);
+    _ecg = _WatchConfiguration('ECG (on demand)', _send, 0x10, 0x1f);
+    _sensors = List.unmodifiable(channels.map((c) => _WatchSensor(
+      channel: c, manager: manager, deviceId: deviceId,
+      configuration: c == GalaxyWatchChannel.ecg ? _ecg : _continuous,
+    )));
+    _configurations = List.unmodifiable([
+      if (channels.any((c) => c != GalaxyWatchChannel.ecg)) _continuous,
+      if (channels.contains(GalaxyWatchChannel.ecg)) _ecg,
+    ]);
+    addDisconnectListener(() { unawaited(_dispose()); });
+  }
+
+  final BleGattManager _manager;
+  @override
+  final String deviceId;
+  late final _WatchConfiguration _continuous, _ecg;
+  late final List<Sensor> _sensors;
+  late final List<SensorConfiguration> _configurations;
+  final _statuses = StreamController<GalaxyWatchStatus>.broadcast();
+  StreamSubscription<List<int>>? _statusSubscription;
+  GalaxyWatchStatus? _latest;
+  Future<void> _commands = Future.value();
+  bool _closed = false;
+
+  Future<void> initialize() async {
+    final stream = await _manager.subscribe(
+      deviceId: deviceId, serviceId: GalaxyWatchFactory.service,
+      characteristicId: GalaxyWatchFactory.status,
+    );
+    _statusSubscription = stream.listen((bytes) {
+      final value = GalaxyWatchStatus.decode(bytes);
+      if (value != null && !_closed) {
+        _latest = value;
+        _statuses.add(value);
+      }
+    }, onError: (Object error, StackTrace stack) {
+      if (!_closed) _statuses.addError(error, stack);
+    });
+    try {
+      await _send(0x20);
+    } catch (error) {
+      logger.w('Galaxy Watch initial status request failed: $error');
+    }
+  }
+
+  // Serialise writes; the next command still runs after an earlier failure.
+  Future<void> _send(int command) {
+    final result = _commands.then((_) {
+      if (_closed) throw StateError('Galaxy Watch disconnected');
+      return _manager.write(deviceId: deviceId, serviceId: GalaxyWatchFactory.service,
+        characteristicId: GalaxyWatchFactory.control, byteData: [command]);
+    });
+    _commands = result.then<void>((_) {}, onError: (Object e, StackTrace s) {});
+    return result;
+  }
+
+  @override
+  List<Sensor> get sensors => _sensors;
+  @override
+  List<SensorConfiguration> get sensorConfigurations => _configurations;
+
+  Map<SensorConfiguration, SensorConfigurationValue> _configurationState(GalaxyWatchStatus s) => {
+    if (_configurations.contains(_continuous)) _continuous: s.streaming ? _continuous.on : _continuous.offValue!,
+    if (_configurations.contains(_ecg)) _ecg: s.ecgActive ? _ecg.on : _ecg.offValue!,
+  };
+
+  @override
+  Stream<Map<SensorConfiguration, SensorConfigurationValue>> get sensorConfigurationStream async* {
+    final initial = _latest;
+    if (initial != null) yield _configurationState(initial);
+    yield* _statuses.stream.map(_configurationState);
+  }
+
+  @override
+  Future<int> readBatteryPercentage() async {
+    final initial = _latest?.battery;
+    if (initial != null) return initial;
+    final value = _statuses.stream.where((s) => s.battery != null).first
+        .timeout(const Duration(seconds: 5));
+    // Periodic status notifications are sent by the bridge every 2 seconds.
+    return (await value).battery!;
+  }
+
+  @override
+  Stream<int> get batteryPercentageStream async* {
+    final initial = _latest?.battery;
+    if (initial != null) yield initial;
+    yield* _statuses.stream.where((s) => s.battery != null).map((s) => s.battery!).distinct();
+  }
+
+  Future<void> _dispose() async {
+    if (_closed) return;
+    _closed = true;
+    await _statusSubscription?.cancel();
+    await _statuses.close();
+  }
+
+  @override
+  Future<void> disconnect() async {
+    try {
+      if (_manager.isConnected(deviceId)) {
+        // Stop both acquisition groups before closing a deliberate connection.
+        try { await _send(0x02); } finally { await _send(0x1f); }
+      }
+    } finally {
+      try { await _manager.disconnect(deviceId); } finally { await _dispose(); }
+    }
+  }
+}
+
+class _WatchConfiguration extends SensorConfiguration<SensorConfigurationValue> {
+  _WatchConfiguration(String name, Future<void> Function(int) send, int start, int stop)
+      : this._(name, send, start, stop,
+          SensorConfigurationValue(key: 'Off'), SensorConfigurationValue(key: 'On'));
+  _WatchConfiguration._(String name, this.send, this.start, this.stop,
+      SensorConfigurationValue off, this.on)
+      : super(name: name, values: [off, on], offValue: off);
+
+  final Future<void> Function(int) send;
+  final int start, stop;
+  final SensorConfigurationValue on;
+
+  @override
+  void setConfiguration(SensorConfigurationValue configuration) {
+    if (configuration.key != on.key && configuration.key != offValue!.key) {
+      throw ArgumentError.value(configuration, 'configuration');
+    }
+    unawaited(send(configuration.key == on.key ? start : stop).catchError((Object error) {
+      logger.w('Galaxy Watch command failed: $error');
+    }));
+  }
+}
+
+class _WatchSensor extends Sensor<SensorDoubleValue> {
+  _WatchSensor({
+    required this.channel, required this.manager, required this.deviceId,
+    required SensorConfiguration configuration,
+  }) : super(sensorName: channel.title, chartTitle: channel.title,
+    shortChartTitle: channel.title, relatedConfigurations: [configuration]);
+
+  final GalaxyWatchChannel channel;
+  final BleGattManager manager;
+  final String deviceId;
+  @override
+  List<String> get axisNames => channel.axes;
+  @override
+  List<String> get axisUnits => channel.units;
+
+  @override
+  Stream<SensorDoubleValue> get sensorStream async* {
+    final stream = await manager.subscribe(
+      deviceId: deviceId, serviceId: GalaxyWatchFactory.service,
+      characteristicId: channel.uuid,
+    );
+    await for (final packet in stream) {
+      final sample = decodeGalaxyWatchSample(channel, packet);
+      if (sample != null) {
+        yield SensorDoubleValue(values: sample.values, timestamp: sample.uptimeMs);
+      }
+    }
+  }
+}
