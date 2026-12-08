@@ -19,7 +19,7 @@ dependencies:
   flutter:
     sdk: flutter
   typed_data: ^1.4.0
-  ffi: ^2.1.0 # Native Win32 COM transport; no platform plugin.
+  ffi: ^2.1.0 # Native Windows COM bridge.
   convert: ^3.1.2
   permission_handler: ^13.1.1
   universal_ble: ^3.4.2
@@ -53,6 +53,10 @@ dev_dependencies:
 
 # The following section is specific to Flutter packages.
 flutter:
+  plugin:
+    platforms:
+      windows:
+        ffiPlugin: true
   assets:
     - assets/wearable_icons/open_earable_v1/
     - assets/wearable_icons/open_earable_v2/

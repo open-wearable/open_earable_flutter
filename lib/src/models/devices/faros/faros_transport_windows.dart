@@ -10,7 +10,7 @@ import 'faros_transport_types.dart';
 
 bool get farosWindowsSupported => Platform.isWindows;
 
-Future<FarosTransport> openFarosTransport(String port) async {
+Future<FarosTransport> openFarosTransport(String port, {String? nativeLibraryPath}) async {
   if (!Platform.isWindows) {
     throw UnsupportedError('Faros SPP is supported on native Windows only.');
   }
@@ -19,7 +19,12 @@ Future<FarosTransport> openFarosTransport(String port) async {
   try {
     await Isolate.spawn(
       _serialWorker,
-      <Object>[responses.sendPort, port],
+      <Object>[
+        responses.sendPort,
+        port,
+        nativeLibraryPath ??
+            '${File(Platform.resolvedExecutable).parent.path}\\open_earable_faros_native.dll',
+      ],
       onError: responses.sendPort,
       onExit: responses.sendPort,
       errorsAreFatal: true,
@@ -127,7 +132,7 @@ Future<void> _serialWorker(List<Object> args) async {
   final commands = ReceivePort();
   _NativeCom? port;
   try {
-    port = _NativeCom.open(name);
+    port = _NativeCom.open(name, args[2] as String);
     final clock = Stopwatch()..start();
     responses.send(['ready', commands.sendPort]);
     await for (final dynamic request in commands) {
@@ -167,193 +172,73 @@ Future<void> _serialWorker(List<Object> args) async {
   }
 }
 
-// Win32 ABI: HANDLE is pointer-sized; BOOL is a signed 32-bit integer.
-// DCB and COMMTIMEOUTS layouts are specified by winbase.h.
-// https://learn.microsoft.com/windows/win32/api/winbase/ns-winbase-dcb
-// https://learn.microsoft.com/windows/win32/api/winbase/ns-winbase-commtimeouts
-typedef _CreateFileNative = IntPtr Function(
-    Pointer<Utf16>, Uint32, Uint32, Pointer<Void>, Uint32, Uint32, IntPtr);
-typedef _CreateFileDart = int Function(
-    Pointer<Utf16>, int, int, Pointer<Void>, int, int, int);
-typedef _ConfigNative = Int32 Function(IntPtr, Pointer<Uint8>);
-typedef _ConfigDart = int Function(int, Pointer<Uint8>);
-typedef _IoNative = Int32 Function(
-    IntPtr, Pointer<Uint8>, Uint32, Pointer<Uint32>, Pointer<Void>);
-typedef _IoDart = int Function(
-    int, Pointer<Uint8>, int, Pointer<Uint32>, Pointer<Void>);
-typedef _HandleNative = Int32 Function(IntPtr);
-typedef _HandleDart = int Function(int);
-typedef _LastErrorNative = Uint32 Function();
-typedef _LastErrorDart = int Function();
-typedef _PurgeNative = Int32 Function(IntPtr, Uint32);
-typedef _PurgeDart = int Function(int, int);
-typedef _CreateEventNative = IntPtr Function(
-    Pointer<Void>, Int32, Int32, Pointer<Utf16>);
-typedef _CreateEventDart = int Function(Pointer<Void>, int, int, Pointer<Utf16>);
-typedef _GetOverlappedResultNative = Int32 Function(
-    IntPtr, Pointer<_Overlapped>, Pointer<Uint32>, Int32);
-typedef _GetOverlappedResultDart = int Function(
-    int, Pointer<_Overlapped>, Pointer<Uint32>, int);
-
-// OVERLAPPED: ULONG_PTR Internal/InternalHigh, two DWORD offsets, HANDLE.
-final class _Overlapped extends Struct {
-  @UintPtr()
-  external int internal;
-  @UintPtr()
-  external int internalHigh;
-  @Uint32()
-  external int offset;
-  @Uint32()
-  external int offsetHigh;
-  @IntPtr()
-  external int event;
-}
-
-const _fileFlagOverlapped = 0x40000000;
-const _errorIoPending = 997;
+// The C++ boundary owns each Win32 operation and captures its error before
+// returning to Dart. No pending OVERLAPPED or buffer crosses this boundary.
+typedef _OpenNative = Uint32 Function(
+    Pointer<Utf16>, Pointer<IntPtr>, Pointer<Uint32>);
+typedef _OpenDart = int Function(
+    Pointer<Utf16>, Pointer<IntPtr>, Pointer<Uint32>);
+typedef _IoNative = Uint32 Function(
+    IntPtr, Pointer<Uint8>, Uint32, Pointer<Uint32>);
+typedef _IoDart = int Function(int, Pointer<Uint8>, int, Pointer<Uint32>);
+typedef _CloseNative = Uint32 Function(IntPtr);
+typedef _CloseDart = int Function(int);
 
 final class _NativeCom {
-  _NativeCom._();
+  _NativeCom._(this._library);
+  final DynamicLibrary _library;
 
-  final DynamicLibrary _kernel = DynamicLibrary.open('kernel32.dll');
-  late final _CreateFileDart _createFile =
-      _kernel.lookupFunction<_CreateFileNative, _CreateFileDart>('CreateFileW');
-  late final _ConfigDart _getCommState =
-      _kernel.lookupFunction<_ConfigNative, _ConfigDart>('GetCommState');
-  late final _ConfigDart _setCommState =
-      _kernel.lookupFunction<_ConfigNative, _ConfigDart>('SetCommState');
-  late final _ConfigDart _setCommTimeouts =
-      _kernel.lookupFunction<_ConfigNative, _ConfigDart>('SetCommTimeouts');
-  late final _IoDart _readFile =
-      _kernel.lookupFunction<_IoNative, _IoDart>('ReadFile');
-  late final _IoDart _writeFile =
-      _kernel.lookupFunction<_IoNative, _IoDart>('WriteFile');
-  late final _HandleDart _closeHandle =
-      _kernel.lookupFunction<_HandleNative, _HandleDart>('CloseHandle');
-  late final _LastErrorDart _lastError =
-      _kernel.lookupFunction<_LastErrorNative, _LastErrorDart>(
-          'GetLastError', isLeaf: true);
-  late final _CreateEventDart _createEvent =
-      _kernel.lookupFunction<_CreateEventNative, _CreateEventDart>('CreateEventW');
-  late final _GetOverlappedResultDart _getOverlappedResult = _kernel
-      .lookupFunction<_GetOverlappedResultNative, _GetOverlappedResultDart>(
-          'GetOverlappedResult');
-  late final _PurgeDart _purge =
-      _kernel.lookupFunction<_PurgeNative, _PurgeDart>('PurgeComm');
+  late final _OpenDart _open =
+      _library.lookupFunction<_OpenNative, _OpenDart>('faros_com_open');
+  late final _IoDart _read =
+      _library.lookupFunction<_IoNative, _IoDart>('faros_com_read');
+  late final _IoDart _write =
+      _library.lookupFunction<_IoNative, _IoDart>('faros_com_write');
+  late final _CloseDart _close =
+      _library.lookupFunction<_CloseNative, _CloseDart>('faros_com_close');
 
   int _handle = -1;
 
-  static _NativeCom open(String name) {
-    final port = _NativeCom._();
-    // Extended path also supports COM10 and higher.
+  static _NativeCom open(String name, String libraryPath) {
+    final port = _NativeCom._(DynamicLibrary.open(libraryPath));
     final path = (r'\\.\' + name).toNativeUtf16(allocator: calloc);
+    final handle = calloc<IntPtr>();
+    final stage = calloc<Uint32>();
     try {
-      // Resolve GetLastError before calling Win32; a lazy first lookup after
-      // failure can overwrite the thread-local error. See dart-lang/sdk#38832.
-      port._lastError();
-      // Match the overlapped mode used by Windows SerialPort and pyserial.
-      port._handle = port._createFile(
-        path, 0xc0000000, 0, nullptr, 3, _fileFlagOverlapped, 0,
-      );
-      final error = port._lastError();
-      if (port._handle == -1) port._fail('Open $name', error);
-      port._configure();
+      final error = port._open(path, handle, stage);
+      if (error != 0) {
+        final operation = switch (stage.value) {
+          1 => 'Open $name',
+          2 => 'GetCommState',
+          3 => 'SetCommState',
+          4 => 'SetCommTimeouts',
+          _ => 'Initialize $name',
+        };
+        _fail(operation, error);
+      }
+      port._handle = handle.value;
       return port;
-    } catch (_) {
-      port.close();
-      rethrow;
     } finally {
+      calloc.free(stage);
+      calloc.free(handle);
       calloc.free(path);
     }
   }
 
-  Never _fail(String operation, int error) {
-    if (error == 0) {
-      throw StateError('$operation failed (Win32 last-error unavailable).');
-    }
+  static Never _fail(String operation, int error) {
     throw StateError('$operation failed (Win32 error $error).');
-  }
-
-  void _check(int result, int error, String operation) {
-    if (result == 0) _fail(operation, error);
-  }
-
-  void _configure() {
-    // Fixed Windows DCB layout: 28 bytes, little endian.
-    final dcb = calloc<Uint8>(28);
-    final timeouts = calloc<Uint8>(20);
-    try {
-      final settings = ByteData.sublistView(dcb.asTypedList(28));
-      settings.setUint32(0, 28, Endian.little);
-      final gotState = _getCommState(_handle, dcb);
-      final stateError = _lastError();
-      _check(gotState, stateError, 'GetCommState');
-      settings.setUint32(4, 115200, Endian.little);
-      // Binary mode; DTR and RTS enabled; no hardware/software flow control.
-      settings.setUint32(8, 0x1011, Endian.little);
-      settings.setUint8(18, 8); // data bits
-      settings.setUint8(19, 0); // no parity
-      settings.setUint8(20, 0); // one stop bit
-      settings.setUint8(21, 0x11); // distinct XON/XOFF characters
-      settings.setUint8(22, 0x13);
-      final setState = _setCommState(_handle, dcb);
-      final setStateError = _lastError();
-      _check(setState, setStateError, 'SetCommState');
-
-      final times = ByteData.sublistView(timeouts.asTypedList(20));
-      // ReadTotalTimeoutConstant=200 ms, WriteTotalTimeoutConstant=2000 ms.
-      // Other timeout fields are zero, as allocated by calloc.
-      times.setUint32(8, 200, Endian.little);
-      times.setUint32(16, 2000, Endian.little);
-      final setTimeouts = _setCommTimeouts(_handle, timeouts);
-      final timeoutError = _lastError();
-      _check(setTimeouts, timeoutError, 'SetCommTimeouts');
-      // Discard stale host buffers at initial open, not device storage.
-      _purge(_handle, 0x0f);
-    } finally {
-      calloc.free(dcb);
-      calloc.free(timeouts);
-    }
-  }
-
-  // Each operation has its own manual-reset event. The worker serializes all
-  // I/O; no buffer or OVERLAPPED is released until the operation completes.
-  int _transfer(_IoDart operation, Pointer<Uint8> buffer, int length,
-      String name) {
-    final event = _createEvent(nullptr, 1, 0, nullptr);
-    final eventError = _lastError();
-    if (event == 0) _fail('CreateEventW', eventError);
-    final overlapped = calloc<_Overlapped>();
-    final count = calloc<Uint32>();
-    try {
-      overlapped.ref.event = event;
-      final complete = _getOverlappedResult;
-      final started = operation(
-          _handle, buffer, length, count, overlapped.cast<Void>());
-      final startError = _lastError();
-      if (started == 0 && startError != _errorIoPending) {
-        _fail(name, startError);
-      }
-      // COMMTIMEOUTS still bounds reads/writes. Only this worker waits, not
-      // Flutter's UI isolate.
-      final finished = complete(_handle, overlapped, count, 1);
-      final finishError = _lastError();
-      _check(finished, finishError, 'GetOverlappedResult ($name)');
-      return count.value;
-    } finally {
-      _closeHandle(event);
-      calloc.free(count);
-      calloc.free(overlapped);
-    }
   }
 
   Uint8List read(int maxBytes) {
     final buffer = calloc<Uint8>(maxBytes);
+    final count = calloc<Uint32>();
     try {
-      final count = _transfer(_readFile, buffer, maxBytes, 'ReadFile');
-      if (count > maxBytes) throw StateError('Invalid COM read length.');
-      return Uint8List.fromList(buffer.asTypedList(count));
+      final error = _read(_handle, buffer, maxBytes, count);
+      if (error != 0) _fail('ReadFile', error);
+      if (count.value > maxBytes) throw StateError('Invalid COM read length.');
+      return Uint8List.fromList(buffer.asTypedList(count.value));
     } finally {
+      calloc.free(count);
       calloc.free(buffer);
     }
   }
@@ -361,13 +246,16 @@ final class _NativeCom {
   void write(Uint8List bytes) {
     if (bytes.isEmpty) return;
     final buffer = calloc<Uint8>(bytes.length);
+    final count = calloc<Uint32>();
     try {
       buffer.asTypedList(bytes.length).setAll(0, bytes);
-      final count = _transfer(_writeFile, buffer, bytes.length, 'WriteFile');
-      if (count != bytes.length) {
-        throw StateError('Incomplete COM write: ${count} bytes.');
+      final error = _write(_handle, buffer, bytes.length, count);
+      if (error != 0) _fail('WriteFile', error);
+      if (count.value != bytes.length) {
+        throw StateError('Incomplete COM write: ${count.value} bytes.');
       }
     } finally {
+      calloc.free(count);
       calloc.free(buffer);
     }
   }
@@ -376,8 +264,7 @@ final class _NativeCom {
     if (_handle == -1) return;
     final handle = _handle;
     _handle = -1;
-    final closed = _closeHandle(handle);
-    final closeError = _lastError();
-    _check(closed, closeError, 'CloseHandle');
+    final error = _close(handle);
+    if (error != 0) _fail('CloseHandle', error);
   }
 }

@@ -42,7 +42,9 @@ execution in a Flutter environment. Native Windows transport, application build,
 
 Pair the Faros in Windows and select its **outgoing** SPP COM port. Close any
 other program using the port first. WearableManager.connectFaros('COM5') uses
-Win32 serial calls in a dedicated Dart isolate, 115200 8N1 with no flow control,
+a bundled Windows-only C++ DLL in a dedicated Dart isolate. Win32 errors are
+captured before crossing FFI and pending overlapped I/O completes before buffers
+are freed. Serial settings: 115200 8N1 with no flow control,
 200 ms read timeout and 2 s write timeout. No BLE factory or Python process is
 used. No USB connection or firmware changes are required.
 
@@ -61,7 +63,7 @@ create a new continuity segment without inventing their actual time gap.
 The Recorder can append optional Faros-specific metadata columns:
 
 - session_start_unix_us: host wall-clock identifier captured at session setup.
-- host_received_unix_us: wall clock after native ReadFile returns.
+- host_received_unix_us: wall clock after native overlapped read completes.
 - host_received_monotonic_us: elapsed stopwatch time from COM worker open.
 - packet_counter, sample_index_in_packet, continuity_segment: device counter,
   sample offset and local segment.
