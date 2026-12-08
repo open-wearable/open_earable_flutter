@@ -3,7 +3,7 @@
 import 'dart:io';
 
 import 'package:file_picker/file_picker.dart';
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:provider/provider.dart';
 import 'package:open_earable_flutter/open_earable_flutter.dart';
 
@@ -20,19 +20,19 @@ class FirmwareList extends StatelessWidget {
         floatingActionButton: FloatingActionButton(
           onPressed: () async {
             // Navigator.pop(context, 'Firmware');
-            FilePickerResult? result = await FilePicker.pickFiles(
+            final files = await FilePicker.pickFiles(
               type: FileType.custom,
               allowedExtensions: ['zip', 'bin'],
             );
-            if (result == null) {
+            if (files.isEmpty) {
               return;
             }
-            final ext = result.files.first.extension;
+            final firstResult = files.first;
+            final ext = firstResult.extension;
             final fwType = ext == 'zip'
                 ? FirmwareType.multiImage
                 : FirmwareType.singleImage;
 
-            final firstResult = result.files.first;
             final file = File(firstResult.path!);
             final bytes = await file.readAsBytes();
 
