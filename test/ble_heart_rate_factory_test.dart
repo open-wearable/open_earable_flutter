@@ -10,6 +10,34 @@ class FakeGatt extends Fake implements BleGattManager {
   final values = StreamController<List<int>>.broadcast();
   final subscribed = Completer<void>();
   String? disconnected;
+  bool batteryAvailable = false;
+  bool batteryDiscoveryFails = false;
+  List<int> batteryData = [65];
+
+  @override
+  Future<bool> hasCharacteristic({
+    required String deviceId,
+    required String serviceId,
+    required String characteristicId,
+  }) async {
+    expect(deviceId, 'test-watch');
+    expect(serviceId, BleHeartRateFactory.batteryServiceUuid);
+    expect(characteristicId, BleHeartRateFactory.batteryLevelUuid);
+    if (batteryDiscoveryFails) throw StateError('Discovery failed');
+    return batteryAvailable;
+  }
+
+  @override
+  Future<List<int>> read({
+    required String deviceId,
+    required String serviceId,
+    required String characteristicId,
+  }) async {
+    expect(deviceId, 'test-watch');
+    expect(serviceId, BleHeartRateFactory.batteryServiceUuid);
+    expect(characteristicId, BleHeartRateFactory.batteryLevelUuid);
+    return batteryData;
+  }
 
   @override
   Future<Stream<List<int>>> subscribe({
@@ -70,6 +98,38 @@ void main() {
       ]),
     ]), isTrue);
     expect(WearableManager().wearableFactories.last, isA<BleHeartRateFactory>());
+  });
+
+  test('Battery capability is conditional and validates percentage', () async {
+    final gatt = FakeGatt()..batteryAvailable = true;
+    addTearDown(gatt.values.close);
+    final factory = BleHeartRateFactory()
+      ..bleManager = gatt
+      ..disconnectNotifier = WearableDisconnectNotifier();
+    final wearable = await factory.createFromDevice(device);
+    final battery = wearable.requireCapability<BatteryLevelStatus>();
+    expect(await battery.readBatteryPercentage(), 65);
+    for (final invalid in <List<int>>[[], [101], [1, 2]]) {
+      gatt.batteryData = invalid;
+      await expectLater(battery.readBatteryPercentage(), throwsFormatException);
+    }
+    expect(wearable.requireCapability<SensorManager>().sensors.single,
+        isA<HeartRateSensor>());
+  });
+
+  test('Missing or failing battery discovery does not block HR', () async {
+    final gatt = FakeGatt();
+    addTearDown(gatt.values.close);
+    final factory = BleHeartRateFactory()
+      ..bleManager = gatt
+      ..disconnectNotifier = WearableDisconnectNotifier();
+    for (final fail in [false, true]) {
+      gatt.batteryDiscoveryFails = fail;
+      final wearable = await factory.createFromDevice(device);
+      expect(wearable.hasCapability<BatteryLevelStatus>(), isFalse);
+      expect(wearable.requireCapability<SensorManager>().sensors.single,
+          isA<HeartRateSensor>());
+    }
   });
 
   test('Factory exposes live BPM and uses the existing GATT disconnect', () async {
