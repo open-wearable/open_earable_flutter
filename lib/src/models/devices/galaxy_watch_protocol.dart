@@ -23,6 +23,12 @@ enum GalaxyWatchChannel {
   final List<String> axes;
   final List<String> units;
   String get uuid => galaxyWatchUuid(suffix);
+
+  /// DCES bridge extension: HR and IBI share a single wire stream.
+  int? get routingBit => switch (this) {
+    ppg => 0, hr || ibi => 1, acc => 2, temp => 3,
+    gyro => 4, mag => 5, baro => 6, light => 7, ecg => null,
+  };
 }
 
 String galaxyWatchUuid(String suffix) => '7b1d$suffix-1234-4567-8900-1a2b3c4d5e6f';
@@ -81,12 +87,15 @@ class GalaxyWatchStatus {
     required this.battery,
     required this.streaming,
     required this.ecgActive,
+    this.routingMask,
   });
   final int session;
   final int dropped;
   final int? battery;
   final bool streaming;
   final bool ecgActive;
+  /// Null for the unmodified upstream bridge; otherwise 8-bit routing mask.
+  final int? routingMask;
 
   static GalaxyWatchStatus? decode(List<int> packet) {
     if (packet.length != 16 || packet[7] > 1) return null;
@@ -97,6 +106,7 @@ class GalaxyWatchStatus {
       battery: packet[6] <= 100 ? packet[6] : null,
       streaming: packet[7] == 1,
       ecgActive: packet[9] == 1,
+      routingMask: data.getUint16(14, Endian.little) == 0x4443 ? packet[12] : null,
     );
   }
 }

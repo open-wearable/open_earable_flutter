@@ -64,21 +64,15 @@ class GalaxyWatchWearable extends Wearable
     required super.name, required super.disconnectNotifier,
     required this.deviceId, required BleGattManager manager,
     required List<GalaxyWatchChannel> channels,
-  }) : _manager = manager {
+  }) : _manager = manager, _channels = List.unmodifiable(channels) {
     _continuous = _WatchConfiguration('Continuous sensors (group)', _send, 0x01, 0x02);
     _ecg = _WatchConfiguration('ECG (on demand)', _send, 0x10, 0x1f);
-    _sensors = List.unmodifiable(channels.map((c) => _WatchSensor(
-      channel: c, manager: manager, deviceId: deviceId,
-      configuration: c == GalaxyWatchChannel.ecg ? _ecg : _continuous,
-    )));
-    _configurations = List.unmodifiable([
-      if (channels.any((c) => c != GalaxyWatchChannel.ecg)) _continuous,
-      if (channels.contains(GalaxyWatchChannel.ecg)) _ecg,
-    ]);
     addDisconnectListener(() { unawaited(_dispose()); });
   }
 
   final BleGattManager _manager;
+  final List<GalaxyWatchChannel> _channels;
+  final Map<int, _WatchConfiguration> _routing = {};
   @override
   final String deviceId;
   late final _WatchConfiguration _continuous, _ecg;
@@ -105,10 +99,36 @@ class GalaxyWatchWearable extends Wearable
       if (!_closed) _statuses.addError(error, stack);
     });
     try {
-      await _send(0x20);
+      final first = _latest == null
+          ? _statuses.stream.first.timeout(const Duration(seconds: 5))
+          : Future.value(_latest!);
+      // Start waiting before requesting status, so a fast reply cannot be lost.
+      await Future.wait<void>([
+        first.then<void>((_) {}),
+        _send(0x20),
+      ]);
     } catch (error) {
       logger.w('Galaxy Watch initial status request failed: $error');
     }
+    if (_latest?.routingMask != null) {
+      for (final channel in _channels) {
+        final bit = channel.routingBit;
+        if (bit == null) continue;
+        final name = bit == 1 ? 'HR / IBI' : channel.title;
+        _routing.putIfAbsent(bit, () => _WatchConfiguration(
+          '$name (BLE output)', _send, 0x30 + bit, 0x40 + bit));
+      }
+    }
+    _sensors = List.unmodifiable(_channels.map((c) => _WatchSensor(
+      channel: c, manager: _manager, deviceId: deviceId,
+      configuration: c == GalaxyWatchChannel.ecg ? _ecg :
+        (_routing[c.routingBit] ?? _continuous),
+    )));
+    _configurations = List.unmodifiable([
+      if (_channels.any((c) => c != GalaxyWatchChannel.ecg)) _continuous,
+      ..._routing.values,
+      if (_channels.contains(GalaxyWatchChannel.ecg)) _ecg,
+    ]);
   }
 
   // Serialise writes; the next command still runs after an earlier failure.
@@ -130,6 +150,10 @@ class GalaxyWatchWearable extends Wearable
   Map<SensorConfiguration, SensorConfigurationValue> _configurationState(GalaxyWatchStatus s) => {
     if (_configurations.contains(_continuous)) _continuous: s.streaming ? _continuous.on : _continuous.offValue!,
     if (_configurations.contains(_ecg)) _ecg: s.ecgActive ? _ecg.on : _ecg.offValue!,
+    if (s.routingMask != null)
+      for (final entry in _routing.entries)
+        entry.value: (s.routingMask! & (1 << entry.key)) != 0
+            ? entry.value.on : entry.value.offValue!,
   };
 
   @override
