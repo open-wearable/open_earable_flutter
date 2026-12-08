@@ -1,6 +1,8 @@
 import 'package:universal_ble/universal_ble.dart';
 
+import '../../../open_earable_flutter.dart' show logger;
 import '../../managers/ble_gatt_manager.dart';
+import '../capabilities/battery_level.dart';
 import '../capabilities/sensor.dart';
 import '../capabilities/sensor_manager.dart';
 import '../capabilities/sensor_specializations/heart_rate_sensor.dart';
@@ -14,8 +16,11 @@ class BleHeartRateFactory extends WearableFactory {
   static const serviceUuid = '0000180d-0000-1000-8000-00805f9b34fb';
   static const measurementUuid = '00002a37-0000-1000-8000-00805f9b34fb';
 
+  static const batteryServiceUuid = '0000180f-0000-1000-8000-00805f9b34fb';
+  static const batteryLevelUuid = '00002a19-0000-1000-8000-00805f9b34fb';
+
   @override
-  Set<String> get usedServiceUuids => const {serviceUuid};
+  Set<String> get usedServiceUuids => const {serviceUuid, batteryServiceUuid};
 
   @override
   Future<bool> matches(
@@ -38,12 +43,28 @@ class BleHeartRateFactory extends WearableFactory {
     if (manager == null || notifier == null) {
       throw StateError('Heart Rate factory is not initialized.');
     }
-    return _BleHeartRateWearable(
+    final wearable = _BleHeartRateWearable(
       name: device.name,
       disconnectNotifier: notifier,
       deviceId: device.id,
       manager: manager,
     );
+    // Battery is optional in the Heart Rate Profile. Do not fail an otherwise
+    // valid heart-rate connection if this service is unavailable.
+    try {
+      if (await manager.hasCharacteristic(
+        deviceId: device.id,
+        serviceId: batteryServiceUuid,
+        characteristicId: batteryLevelUuid,
+      )) {
+        wearable.registerCapability<BatteryLevelStatus>(
+          _BleHeartRateBattery(manager, device.id),
+        );
+      }
+    } catch (error) {
+      logger.w('Optional BLE battery discovery failed: $error');
+    }
+    return wearable;
   }
 }
 
@@ -67,6 +88,37 @@ class _BleHeartRateWearable extends Wearable implements SensorManager {
 
   @override
   Future<void> disconnect() => _manager.disconnect(deviceId);
+}
+
+/// Standard Battery Service, independent of the heart-rate notifications.
+class _BleHeartRateBattery implements BatteryLevelStatus {
+  _BleHeartRateBattery(this._manager, this._deviceId);
+
+  final BleGattManager _manager;
+  final String _deviceId;
+
+  @override
+  Future<int> readBatteryPercentage() async {
+    final data = await _manager.read(
+      deviceId: _deviceId,
+      serviceId: BleHeartRateFactory.batteryServiceUuid,
+      characteristicId: BleHeartRateFactory.batteryLevelUuid,
+    );
+    if (data.length != 1 || data[0] < 0 || data[0] > 100) {
+      throw const FormatException('Invalid BLE battery level');
+    }
+    return data[0];
+  }
+
+  @override
+  Stream<int> get batteryPercentageStream async* {
+    // Sequential reads avoid overlapping polls. Cancel the subscription or
+    // disconnect to stop polling.
+    while (_manager.isConnected(_deviceId)) {
+      yield await readBatteryPercentage();
+      await Future<void>.delayed(const Duration(seconds: 5));
+    }
+  }
 }
 
 class _BleHeartRateSensor extends HeartRateSensor {
