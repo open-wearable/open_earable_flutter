@@ -143,6 +143,12 @@ class GalaxyWatchWearable extends Wearable
   }
 
   @override
+  String? getWearableIconPath({
+    bool darkmode = false,
+    WearableIconVariant variant = WearableIconVariant.single,
+  }) => 'packages/open_earable_flutter/assets/wearable_icons/galaxy_watch/watch.webp';
+
+  @override
   List<Sensor> get sensors => _sensors;
   @override
   List<SensorConfiguration> get sensorConfigurations => _configurations;

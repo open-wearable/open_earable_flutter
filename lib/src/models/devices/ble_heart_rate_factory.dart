@@ -84,6 +84,14 @@ class _BleHeartRateWearable extends Wearable implements SensorManager {
   final String deviceId;
 
   @override
+  String? getWearableIconPath({
+    bool darkmode = false,
+    WearableIconVariant variant = WearableIconVariant.single,
+  }) => name.trim().toLowerCase().startsWith('galaxy watch5')
+      ? 'packages/open_earable_flutter/assets/wearable_icons/galaxy_watch/watch.webp'
+      : null;
+
+  @override
   List<Sensor> get sensors => List.unmodifiable([_sensor]);
 
   @override
