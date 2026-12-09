@@ -21,16 +21,30 @@ class GalaxyWatchFactory extends WearableFactory {
   static final control = galaxyWatchUuid('0006');
   static final status = galaxyWatchUuid('0007');
 
+  // Use the service tree already discovered by the common BleManager.
+  // A fresh match replaces any previous snapshot for the rotating device ID.
+  final _matchedCharacteristics = <String, Set<String>>{};
+
   @override
   Set<String> get usedServiceUuids => {service};
 
   @override
   Future<bool> matches(DiscoveredDevice device, List<BleService> services) async {
-    return services.any((s) => s.uuid.toLowerCase() == service &&
-      s.characteristics.any((c) => c.uuid.toLowerCase() == control &&
-        c.properties.contains(CharacteristicProperty.write)) &&
-      s.characteristics.any((c) => c.uuid.toLowerCase() == status &&
-        c.properties.contains(CharacteristicProperty.notify)));
+    _matchedCharacteristics.remove(device.id);
+    for (final discovered in services) {
+      if (discovered.uuid.toLowerCase() != service) continue;
+      final writable = discovered.characteristics.any((c) =>
+          c.uuid.toLowerCase() == control &&
+          c.properties.contains(CharacteristicProperty.write));
+      final notifying = discovered.characteristics
+          .where((c) => c.properties.contains(CharacteristicProperty.notify))
+          .map((c) => c.uuid.toLowerCase()).toSet();
+      if (writable && notifying.contains(status)) {
+        _matchedCharacteristics[device.id] = notifying;
+        return true;
+      }
+    }
+    return false;
   }
 
   @override
@@ -42,19 +56,41 @@ class GalaxyWatchFactory extends WearableFactory {
     if (manager == null || notifier == null) {
       throw StateError('Galaxy Watch factory not initialized');
     }
-    final channels = <GalaxyWatchChannel>[];
-    final available = <String, bool>{};
-    for (final channel in GalaxyWatchChannel.values) {
-      final present = available[channel.uuid] ??= await manager.hasCharacteristic(
-        deviceId: device.id, serviceId: service, characteristicId: channel.uuid);
-      if (present) channels.add(channel);
+    GalaxyWatchWearable? wearable;
+    try {
+      final channels = <GalaxyWatchChannel>[];
+      final discovered = _matchedCharacteristics.remove(device.id);
+      final available = <String, bool>{};
+      for (final channel in GalaxyWatchChannel.values) {
+        final present = discovered != null
+            ? discovered.contains(channel.uuid)
+            : (available[channel.uuid] ??= await manager.hasCharacteristic(
+                deviceId: device.id, serviceId: service,
+                characteristicId: channel.uuid));
+        if (present) channels.add(channel);
+      }
+      wearable = GalaxyWatchWearable(
+        name: device.name, deviceId: device.id, manager: manager,
+        disconnectNotifier: notifier, channels: channels,
+      );
+      // The subscription itself must succeed: a rejected CCCD is not a
+      // usable connection. Only the subsequent status/battery reply is optional.
+      await wearable.initialize();
+      return wearable;
+    } catch (error, stack) {
+      logger.w('Galaxy Watch initialization failed for ${device.id}: $error');
+      logger.t(stack);
+      // Do not leave a native connection behind when the factory fails
+      // before WearableManager can register the wearable.
+      try {
+        await manager.disconnect(device.id);
+      } catch (cleanupError) {
+        logger.w('Galaxy Watch failed-connection cleanup: $cleanupError');
+      } finally {
+        await wearable?._dispose();
+      }
+      rethrow;
     }
-    final wearable = GalaxyWatchWearable(
-      name: device.name, deviceId: device.id, manager: manager,
-      disconnectNotifier: notifier, channels: channels,
-    );
-    await wearable.initialize();
-    return wearable;
   }
 }
 
@@ -198,7 +234,12 @@ class GalaxyWatchWearable extends Wearable
     try {
       if (_manager.isConnected(deviceId)) {
         // Stop both acquisition groups before closing a deliberate connection.
-        try { await _send(0x02); } finally { await _send(0x1f); }
+        try {
+          await _send(0x02);
+          await _send(0x1f);
+        } catch (error) {
+          logger.w('Galaxy Watch stop before disconnect failed: $error');
+        }
       }
     } finally {
       try { await _manager.disconnect(deviceId); } finally { await _dispose(); }

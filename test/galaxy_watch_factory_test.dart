@@ -16,6 +16,9 @@ class _WatchGatt extends Fake implements BleGattManager {
   bool running = false;
   bool ecg = false;
   bool extended = true;
+  bool rejectSubscription = false;
+  int discoveryCalls = 0;
+  int disconnectCalls = 0;
 
   StreamController<List<int>> controller(String uuid) =>
       streams.putIfAbsent(uuid, () => StreamController<List<int>>.broadcast());
@@ -28,7 +31,10 @@ class _WatchGatt extends Fake implements BleGattManager {
     required String deviceId,
     required String serviceId,
     required String characteristicId,
-  }) async => GalaxyWatchChannel.values.any((c) => c.uuid == characteristicId);
+  }) async {
+    discoveryCalls++;
+    return GalaxyWatchChannel.values.any((c) => c.uuid == characteristicId);
+  }
 
   @override
   Future<Stream<List<int>>> subscribe({
@@ -38,6 +44,7 @@ class _WatchGatt extends Fake implements BleGattManager {
   }) async {
     expect(serviceId, GalaxyWatchFactory.service);
     subscribes.add(characteristicId);
+    if (rejectSubscription) throw StateError('CCCD refused');
     return controller(characteristicId).stream;
   }
 
@@ -69,6 +76,7 @@ class _WatchGatt extends Fake implements BleGattManager {
 
   @override
   Future<void> disconnect(String deviceId) async {
+    disconnectCalls++;
     connected = false;
   }
 
@@ -155,6 +163,41 @@ void main() {
     await deviceModel.disconnect();
     expect(gatt.commands.sublist(gatt.commands.length - 2), [2, 0x1f]);
     expect(gatt.connected, isFalse);
+  });
+
+  test('Uses the common discovery result instead of rediscovering every sensor', () async {
+    final gatt = _WatchGatt();
+    addTearDown(gatt.close);
+    final factory = GalaxyWatchFactory()
+      ..bleManager = gatt
+      ..disconnectNotifier = WearableDisconnectNotifier();
+    expect(await factory.matches(device, [
+      BleService(GalaxyWatchFactory.service, [
+        BleCharacteristic(GalaxyWatchFactory.control, [CharacteristicProperty.write], []),
+        BleCharacteristic(GalaxyWatchFactory.status, [CharacteristicProperty.notify], []),
+        BleCharacteristic(GalaxyWatchChannel.ppg.uuid, [CharacteristicProperty.notify], []),
+      ]),
+    ]), isTrue);
+    final watch = await factory.createFromDevice(device);
+    expect(gatt.discoveryCalls, 0);
+    expect(watch.requireCapability<SensorManager>().sensors.map((s) => s.sensorName), ['PPG']);
+    await watch.disconnect();
+  });
+
+  test('A refused status subscription closes the failed link and permits a fresh attempt', () async {
+    final gatt = _WatchGatt()..rejectSubscription = true;
+    addTearDown(gatt.close);
+    final factory = GalaxyWatchFactory()
+      ..bleManager = gatt
+      ..disconnectNotifier = WearableDisconnectNotifier();
+    await expectLater(factory.createFromDevice(device), throwsStateError);
+    expect(gatt.disconnectCalls, 1);
+    expect(gatt.connected, isFalse);
+    gatt.connected = true;
+    gatt.rejectSubscription = false;
+    final watch = await factory.createFromDevice(device);
+    expect(await watch.requireCapability<BatteryLevelStatus>().readBatteryPercentage(), 73);
+    await watch.disconnect();
   });
 
   test('Unmodified bridge exposes only the two actual acquisition controls', () async {
