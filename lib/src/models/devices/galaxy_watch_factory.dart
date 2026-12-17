@@ -17,6 +17,11 @@ import 'discovered_device.dart';
 import 'galaxy_watch_protocol.dart';
 import 'wearable.dart';
 
+// An option overrides equality, so Dart forbids it in a const Set literal.
+// Share an immutable runtime set, as the existing OpenRing factory does.
+final Set<SensorConfigurationOption> _watchStreamTarget =
+    Set<SensorConfigurationOption>.unmodifiable({const StreamSensorConfigOption()});
+
 /// Matches the custom research bridge, never an arbitrary Galaxy Watch name.
 /// The standard Heart Rate factory remains the fallback for Heart for Bluetooth.
 class GalaxyWatchFactory extends WearableFactory {
@@ -287,8 +292,8 @@ class _WatchOutputConfiguration extends SensorConfiguration<_WatchOutputValue>
               ? _WatchOutputValue(const {})
               : _WatchRateValue(nominalFrequencyHz, const {}),
           nominalFrequencyHz == null
-              ? _WatchOutputValue(const {StreamSensorConfigOption()})
-              : _WatchRateValue(nominalFrequencyHz, const {StreamSensorConfigOption()}),
+              ? _WatchOutputValue(_watchStreamTarget)
+              : _WatchRateValue(nominalFrequencyHz, _watchStreamTarget),
         );
 
   _WatchOutputConfiguration._(
@@ -301,7 +306,7 @@ class _WatchOutputConfiguration extends SensorConfiguration<_WatchOutputValue>
 
   @override
   Set<SensorConfigurationOption> get availableOptions =>
-      const {StreamSensorConfigOption()};
+      _watchStreamTarget;
 
   @override
   void setConfiguration(_WatchOutputValue configuration) {
