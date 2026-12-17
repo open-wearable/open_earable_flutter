@@ -348,9 +348,6 @@ class _WatchRateValue extends SensorFrequencyConfigurationValue
   final Set<SensorConfigurationOption> options;
 
   @override
-  bool get streamData => options.any((o) => o is StreamSensorConfigOption);
-
-  @override
   _WatchRateValue withoutOptions() => _WatchRateValue(frequencyHz, const {});
 
   @override
