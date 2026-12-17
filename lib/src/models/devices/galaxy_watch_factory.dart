@@ -413,7 +413,7 @@ class _WatchSensor extends Sensor<SensorDoubleValue> {
     await for (final packet in stream) {
       final sample = decodeGalaxyWatchSample(channel, packet);
       if (sample != null) {
-        yield SensorDoubleValue(values: sample.values, timestamp: sample.uptimeMs);
+        yield SensorDoubleValue(values: sample.values, timestamp: sample.unixMs);
       }
     }
   }
