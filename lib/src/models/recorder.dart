@@ -7,6 +7,7 @@ import 'package:open_earable_flutter/open_earable_flutter.dart';
 class Recorder {
   final List<String> _columns;
   final List<String> Function(SensorValue)? _extraValues;
+  final bool _includeRecorderReceiptTimestamp;
   IOSink? _sink;
   StreamSubscription<SensorValue>? _subscription;
   Future<void> _operations = Future<void>.value();
@@ -16,8 +17,13 @@ class Recorder {
     required List<String> columns,
     List<String> extraColumns = const [],
     List<String> Function(SensorValue)? extraValues,
-  })  : _columns = ['timestamp', ...columns, ...extraColumns],
-        _extraValues = extraValues {
+    bool includeRecorderReceiptTimestamp = false,
+  })  : _columns = [
+          'timestamp', ...columns, ...extraColumns,
+          if (includeRecorderReceiptTimestamp) 'recorder_received_unix_us',
+        ],
+        _extraValues = extraValues,
+        _includeRecorderReceiptTimestamp = includeRecorderReceiptTimestamp {
     if (extraColumns.isNotEmpty && extraValues == null) {
       throw ArgumentError('Extra recording columns require a value extractor.');
     }
@@ -106,6 +112,8 @@ class Recorder {
       value.timestamp.toString(),
       ...value.valueStrings,
       ...?_extraValues?.call(value),
+      // Host observation at Recorder stream callback, not device sample time.
+      if (_includeRecorderReceiptTimestamp) DateTime.now().microsecondsSinceEpoch.toString(),
     ];
     return values.join(',');
   }
