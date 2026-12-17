@@ -1,20 +1,19 @@
 // Wire format: TbWatchSensors @ 6e796a8adbebf0dcecf774c296df8a746935c0dc.
 // https://github.com/takyonxxx/TbWatchSensors (MIT).
-// Independent decoder; timestamps are watch callback uptime, NOT UTC,
-// hardware sampling times, or a synchronized reference clock.
+// DCES wire format: Unix milliseconds, signed 64-bit little-endian.
 import 'dart:typed_data';
 
 enum GalaxyWatchChannel {
-  ppg('0002', 20, 'PPG', ['Green', 'Red', 'Infrared'], ['raw', 'raw', 'raw']),
-  hr('0003', 8, 'Heart Rate', ['Heart Rate'], ['BPM']),
-  ibi('0003', 8, 'IBI', ['IBI'], ['ms']),
-  acc('0004', 16, 'Accelerometer', ['X', 'Y', 'Z'], ['m/s²', 'm/s²', 'm/s²']),
-  temp('0005', 12, 'Temperature', ['Skin', 'Ambient'], ['°C', '°C']),
-  ecg('0009', 28, 'ECG', ['ECG'], ['mV']),
-  gyro('000e', 16, 'Gyroscope', ['X', 'Y', 'Z'], ['rad/s', 'rad/s', 'rad/s']),
-  mag('000f', 16, 'Magnetometer', ['X', 'Y', 'Z'], ['µT', 'µT', 'µT']),
-  baro('0010', 12, 'Barometer', ['Pressure', 'Altitude'], ['hPa', 'm']),
-  light('0011', 8, 'Light', ['Light'], ['lux']);
+  ppg('0002', 24, 'PPG', ['Green', 'Red', 'Infrared'], ['raw', 'raw', 'raw']),
+  hr('0003', 12, 'Heart Rate', ['Heart Rate'], ['BPM']),
+  ibi('0003', 12, 'IBI', ['IBI'], ['ms']),
+  acc('0004', 20, 'Accelerometer', ['X', 'Y', 'Z'], ['m/s²', 'm/s²', 'm/s²']),
+  temp('0005', 16, 'Temperature', ['Skin', 'Ambient'], ['°C', '°C']),
+  ecg('0009', 32, 'ECG', ['ECG'], ['mV']),
+  gyro('000e', 20, 'Gyroscope', ['X', 'Y', 'Z'], ['rad/s', 'rad/s', 'rad/s']),
+  mag('000f', 20, 'Magnetometer', ['X', 'Y', 'Z'], ['µT', 'µT', 'µT']),
+  baro('0010', 16, 'Barometer', ['Pressure', 'Altitude'], ['hPa', 'm']),
+  light('0011', 12, 'Light', ['Light'], ['lux']);
 
   const GalaxyWatchChannel(this.suffix, this.size, this.title, this.axes, this.units);
   final String suffix;
@@ -34,8 +33,8 @@ enum GalaxyWatchChannel {
 String galaxyWatchUuid(String suffix) => '7b1d$suffix-1234-4567-8900-1a2b3c4d5e6f';
 
 class GalaxyWatchSample {
-  const GalaxyWatchSample(this.uptimeMs, this.values);
-  final int uptimeMs;
+  const GalaxyWatchSample(this.unixMs, this.values);
+  final int unixMs;
   final List<double> values;
 }
 
@@ -48,36 +47,36 @@ GalaxyWatchSample? decodeGalaxyWatchSample(GalaxyWatchChannel channel, List<int>
   final List<double> values;
   switch (channel) {
     case GalaxyWatchChannel.ppg:
-      values = [i(4), i(8), i(12)];
+      values = [i(8), i(12), i(16)];
       break;
     case GalaxyWatchChannel.hr:
-      values = [s(4)];
+      values = [s(8)];
       if (values.first <= 0) return null;
       break;
     case GalaxyWatchChannel.ibi:
-      values = [s(6)];
+      values = [s(10)];
       if (values.first <= 0) return null;
       break;
     case GalaxyWatchChannel.acc:
     case GalaxyWatchChannel.gyro:
     case GalaxyWatchChannel.mag:
-      values = [f(4), f(8), f(12)];
+      values = [f(8), f(12), f(16)];
       break;
     case GalaxyWatchChannel.temp:
     case GalaxyWatchChannel.baro:
-      values = [f(4), f(8)];
+      values = [f(8), f(12)];
       break;
     case GalaxyWatchChannel.ecg:
       // Reject lead-off reports, do not manufacture a waveform.
-      if (data.getInt32(16, Endian.little) != 0) return null;
-      values = [f(4)];
+      if (data.getInt32(20, Endian.little) != 0) return null;
+      values = [f(8)];
       break;
     case GalaxyWatchChannel.light:
-      values = [f(4)];
+      values = [f(8)];
       break;
   }
   if (values.any((v) => !v.isFinite)) return null;
-  return GalaxyWatchSample(data.getUint32(0, Endian.little), values);
+  return GalaxyWatchSample(data.getInt64(0, Endian.little), values);
 }
 
 class GalaxyWatchStatus {
