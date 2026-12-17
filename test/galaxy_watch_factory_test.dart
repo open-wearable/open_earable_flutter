@@ -12,7 +12,7 @@ class _WatchGatt extends Fake implements BleGattManager {
   final commands = <int>[];
   final subscribes = <String>[];
   bool connected = true;
-  int mask = 0x17;
+  int mask = 0;
   bool running = false;
   bool ecg = false;
   bool extended = true;
@@ -65,6 +65,7 @@ class _WatchGatt extends Fake implements BleGattManager {
     if (command == 0x1f) ecg = false;
     if (command >= 0x30 && command <= 0x37) mask |= 1 << (command - 0x30);
     if (command >= 0x40 && command <= 0x47) mask &= ~(1 << (command - 0x40));
+    if (command >= 0x30 && command <= 0x47) running = mask != 0;
     final status = ByteData(16)
       ..setUint8(6, 73)
       ..setUint8(7, running ? 1 : 0)
@@ -109,22 +110,20 @@ void main() {
     ]), isFalse);
   });
 
-  test('Negotiates real battery, ten sensor graphs and independent routing commands', () async {
+  test('Watch exposes Ring-style BLE targets without a redundant group switch', () async {
     final gatt = _WatchGatt();
     addTearDown(gatt.close);
     final factory = GalaxyWatchFactory()
       ..bleManager = gatt
       ..disconnectNotifier = WearableDisconnectNotifier();
     final deviceModel = await factory.createFromDevice(device);
-    final battery = deviceModel.requireCapability<BatteryLevelStatus>();
-    expect(await battery.readBatteryPercentage(), 73);
+    expect(await deviceModel.requireCapability<BatteryLevelStatus>()
+        .readBatteryPercentage(), 73);
     final sensors = deviceModel.requireCapability<SensorManager>().sensors;
     expect(sensors.length, 10);
     final ppg = sensors.singleWhere((s) => s.sensorName == 'PPG');
     expect(ppg.axisNames, ['Green', 'Red', 'Infrared']);
-    expect(ppg.relatedConfigurations.map((c) => c.name), [
-      'Continuous sensors (group)', 'PPG (BLE output)',
-    ]);
+    expect(ppg.relatedConfigurations.map((c) => c.name), ['PPG']);
     final result = ppg.sensorStream.first;
     await Future<void>.delayed(Duration.zero);
     final bytes = ByteData(20)
@@ -137,35 +136,61 @@ void main() {
         ['12.0', '34.0', '56.0']);
 
     final configs = deviceModel.requireCapability<SensorConfigurationManager>();
+    final all = configs.sensorConfigurations;
+    expect(all.map((c) => c.name), isNot(contains('Continuous sensors (group)')));
+    expect(all.where((c) => c.name == 'HR / IBI').length, 1);
+    expect(all.where((c) => c.name == 'ECG (on demand)').length, 1);
+    final route = all.singleWhere((c) => c.name == 'PPG');
+    expect(route, isA<ConfigurableSensorConfiguration>());
+    final values = route.values.whereType<SensorFrequencyConfigurationValue>();
+    expect(values.map((v) => v.frequencyHz).toSet(), {25.0});
+    expect(route.offValue, isA<ConfigurableSensorConfigurationValue>());
+    expect((route.offValue! as ConfigurableSensorConfigurationValue).options, isEmpty);
+    final on = route.values.singleWhere((v) =>
+        v is ConfigurableSensorConfigurationValue && v.options.isNotEmpty);
     final initial = await configs.sensorConfigurationStream.first;
-    final group = configs.sensorConfigurations.singleWhere(
-      (c) => c.name == 'Continuous sensors (group)');
-    expect(initial[group]?.key, 'Off');
-    final ppgRoute = configs.sensorConfigurations.singleWhere(
-      (c) => c.name == 'PPG (BLE output)');
-    expect(initial[ppgRoute]?.key, 'On');
-    final disabled = configs.sensorConfigurationStream.firstWhere(
-      (state) => state[ppgRoute]?.key == 'Off');
-    ppgRoute.setConfiguration(ppgRoute.offValue!);
-    await disabled.timeout(const Duration(seconds: 2));
-    expect(gatt.commands, contains(0x40));
+    expect(initial[route], route.offValue);
 
-    final enabled = configs.sensorConfigurationStream.firstWhere(
-      (state) => state[group]?.key == 'On');
-    group.setConfiguration(group.values.singleWhere((v) => v.key == 'On'));
+    final enabled = configs.sensorConfigurationStream.firstWhere((m) =>
+        m[route] == on);
+    route.setConfiguration(on);
     await enabled.timeout(const Duration(seconds: 2));
-    expect(gatt.commands, contains(1));
+    expect(gatt.commands, contains(0x30));
+    expect(gatt.commands, isNot(contains(0x01)));
+    expect(gatt.running, isTrue);
 
-    final ecgConfig = configs.sensorConfigurations.singleWhere(
-      (c) => c.name == 'ECG (on demand)');
-    final measuring = configs.sensorConfigurationStream.firstWhere(
-      (state) => state[ecgConfig]?.key == 'On');
+    final hr = all.singleWhere((c) => c.name == 'HR / IBI');
+    final hrHz = hr.values.whereType<SensorFrequencyConfigurationValue>();
+    expect(hrHz.map((v) => v.frequencyHz).toSet(), {1.0});
+    final hrOn = hr.values.singleWhere((v) =>
+        v is ConfigurableSensorConfigurationValue && v.options.isNotEmpty);
+    final both = configs.sensorConfigurationStream.firstWhere((m) =>
+        m[hr] == hrOn && m[route] == on);
+    hr.setConfiguration(hrOn);
+    await both.timeout(const Duration(seconds: 2));
+    expect(gatt.commands, contains(0x31));
+
+    final ppgOff = configs.sensorConfigurationStream.firstWhere((m) =>
+        m[route] == route.offValue);
+    route.setConfiguration(route.offValue!);
+    await ppgOff.timeout(const Duration(seconds: 2));
+    expect(gatt.running, isTrue); // HR stays on.
+
+    final allOff = configs.sensorConfigurationStream.firstWhere((m) =>
+        m[hr] == hr.offValue);
+    hr.setConfiguration(hr.offValue!);
+    await allOff.timeout(const Duration(seconds: 2));
+    expect(gatt.running, isFalse);
+    expect(gatt.commands, containsAll([0x40, 0x41]));
+
+    final ecgConfig = all.singleWhere((c) => c.name == 'ECG (on demand)');
+    final measuring = configs.sensorConfigurationStream.firstWhere((m) =>
+        m[ecgConfig]?.key == 'On');
     ecgConfig.setConfiguration(ecgConfig.values.singleWhere((v) => v.key == 'On'));
     await measuring.timeout(const Duration(seconds: 2));
     expect(gatt.commands, contains(0x10));
     await deviceModel.disconnect();
     expect(gatt.commands.sublist(gatt.commands.length - 2), [2, 0x1f]);
-    expect(gatt.connected, isFalse);
   });
 
   test('Uses the common discovery result instead of rediscovering every sensor', () async {
@@ -203,16 +228,17 @@ void main() {
     await watch.disconnect();
   });
 
-  test('Unmodified bridge exposes only the two actual acquisition controls', () async {
+  test('Outdated companion is rejected instead of showing nonfunctional controls', () async {
     final gatt = _WatchGatt()..extended = false;
     addTearDown(gatt.close);
     final factory = GalaxyWatchFactory()
       ..bleManager = gatt
       ..disconnectNotifier = WearableDisconnectNotifier();
-    final watch = await factory.createFromDevice(device);
-    expect(watch.requireCapability<SensorConfigurationManager>()
-        .sensorConfigurations.map((c) => c.name),
-        ['Continuous sensors (group)', 'ECG (on demand)']);
-    await watch.disconnect();
+    await expectLater(factory.createFromDevice(device),
+        throwsA(isA<StateError>().having(
+          (e) => e.message, 'message', contains('Install the current'),
+        )));
+    expect(gatt.disconnectCalls, 1);
   });
+
 }
