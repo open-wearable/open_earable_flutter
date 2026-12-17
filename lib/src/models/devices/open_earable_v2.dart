@@ -827,17 +827,18 @@ class OpenEarableV2TimeSyncImp implements TimeSynchronizable {
     required this.deviceId,
   });
 
+  bool _syncConfirmed = false;
+
+  /// True only after a successful offset write to the OpenEarable firmware.
   @override
-  bool get isTimeSynchronized {
-    // Placeholder implementation
-    return true;
-  }
+  bool get isTimeSynchronized => _syncConfirmed;
 
   /// How many RTT samples to collect before computing the median offset.
   static const int _timeSyncSampleCount = 7;
 
   @override
   Future<void> synchronizeTime() async {
+    _syncConfirmed = false;
     if (kIsWeb) {
       logger.i(
         'Skipping OpenEarable V2 time synchronization on web because the packet format uses Uint64 serialization, which is unsupported by dart2js.',
@@ -905,6 +906,7 @@ class OpenEarableV2TimeSyncImp implements TimeSynchronizable {
             byteData: offsetBytes.buffer.asUint8List(),
           );
 
+          _syncConfirmed = true;
           logger.i("Median offset written to device. Time sync complete.");
 
           completer.complete();
@@ -947,8 +949,12 @@ class OpenEarableV2TimeSyncImp implements TimeSynchronizable {
       await Future.delayed(const Duration(milliseconds: 50));
     }
 
-    // Wait until enough responses arrive and median is written
-    await completer.future;
+    // Never leave an unanswered BLE RTT exchange hanging forever.
+    try {
+      await completer.future.timeout(const Duration(seconds: 10));
+    } finally {
+      await rttSub.cancel();
+    }
   }
 
   /// Compute the median of a non-empty list of integers.
