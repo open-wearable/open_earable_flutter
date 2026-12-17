@@ -126,11 +126,11 @@ void main() {
     expect(ppg.relatedConfigurations.map((c) => c.name), ['PPG']);
     final result = ppg.sensorStream.first;
     await Future<void>.delayed(Duration.zero);
-    final bytes = ByteData(20)
-      ..setUint32(0, 1000, Endian.little)
-      ..setInt32(4, 12, Endian.little)
-      ..setInt32(8, 34, Endian.little)
-      ..setInt32(12, 56, Endian.little);
+    final bytes = ByteData(24)
+      ..setInt64(0, 1797465600123, Endian.little)
+      ..setInt32(8, 12, Endian.little)
+      ..setInt32(12, 34, Endian.little)
+      ..setInt32(16, 56, Endian.little);
     gatt.controller(GalaxyWatchChannel.ppg.uuid).add(bytes.buffer.asUint8List());
     expect((await result.timeout(const Duration(seconds: 2))).valueStrings,
         ['12.0', '34.0', '56.0']);
