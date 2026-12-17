@@ -4,56 +4,56 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:open_earable_flutter/src/models/devices/galaxy_watch_protocol.dart';
 
 void main() {
-  test('PPG wire order, signed samples and unsigned uptime', () {
-    final packet = ByteData(20)
-      ..setUint32(0, 0x80000001, Endian.little)
-      ..setInt32(4, 123, Endian.little)
-      ..setInt32(8, -4, Endian.little)
-      ..setInt32(12, 789, Endian.little);
+  test('PPG wire order, signed samples and Unix milliseconds', () {
+    final packet = ByteData(24)
+      ..setInt64(0, 1797465600123, Endian.little)
+      ..setInt32(8, 123, Endian.little)
+      ..setInt32(12, -4, Endian.little)
+      ..setInt32(16, 789, Endian.little);
     final sample = decodeGalaxyWatchSample(
       GalaxyWatchChannel.ppg, packet.buffer.asUint8List())!;
-    expect(sample.uptimeMs, 0x80000001);
+    expect(sample.unixMs, 1797465600123);
     expect(sample.values, [123, -4, 789]);
   });
 
   test('Motion and temperature use little-endian floats', () {
-    final packet = ByteData(16)
-      ..setUint32(0, 500, Endian.little)
-      ..setFloat32(4, 1.5, Endian.little)
-      ..setFloat32(8, -2.25, Endian.little)
-      ..setFloat32(12, 3.75, Endian.little);
+    final packet = ByteData(20)
+      ..setInt64(0, 1797465600123, Endian.little)
+      ..setFloat32(8, 1.5, Endian.little)
+      ..setFloat32(12, -2.25, Endian.little)
+      ..setFloat32(16, 3.75, Endian.little);
     for (final channel in [GalaxyWatchChannel.acc, GalaxyWatchChannel.gyro,
         GalaxyWatchChannel.mag]) {
       expect(decodeGalaxyWatchSample(channel, packet.buffer.asUint8List())!.values,
         [1.5, -2.25, 3.75]);
     }
     expect(decodeGalaxyWatchSample(GalaxyWatchChannel.temp,
-      packet.buffer.asUint8List().sublist(0, 12))!.values, [1.5, -2.25]);
-    packet.setFloat32(4, double.nan, Endian.little);
+      packet.buffer.asUint8List().sublist(0, 16))!.values, [1.5, -2.25]);
+    packet.setFloat32(8, double.nan, Endian.little);
     expect(decodeGalaxyWatchSample(GalaxyWatchChannel.acc,
       packet.buffer.asUint8List()), isNull);
   });
 
   test('HR and IBI are separate quantities, invalid values omitted', () {
-    final packet = ByteData(8)
-      ..setInt16(4, 75, Endian.little)
-      ..setInt16(6, 800, Endian.little);
+    final packet = ByteData(12)
+      ..setInt16(8, 75, Endian.little)
+      ..setInt16(10, 800, Endian.little);
     expect(decodeGalaxyWatchSample(GalaxyWatchChannel.hr,
       packet.buffer.asUint8List())!.values, [75]);
     expect(decodeGalaxyWatchSample(GalaxyWatchChannel.ibi,
       packet.buffer.asUint8List())!.values, [800]);
-    packet.setInt16(6, 0, Endian.little);
+    packet.setInt16(10, 0, Endian.little);
     expect(decodeGalaxyWatchSample(GalaxyWatchChannel.ibi,
       packet.buffer.asUint8List()), isNull);
   });
 
-  test('ECG uses corrected 28 byte packet and rejects lead off', () {
-    final packet = ByteData(28)..setFloat32(4, 0.125, Endian.little);
+  test('ECG uses corrected 32 byte packet and rejects lead off', () {
+    final packet = ByteData(32)..setFloat32(8, 0.125, Endian.little);
     expect(decodeGalaxyWatchSample(GalaxyWatchChannel.ecg,
       packet.buffer.asUint8List())!.values, [0.125]);
     expect(decodeGalaxyWatchSample(GalaxyWatchChannel.ecg,
       packet.buffer.asUint8List().sublist(0, 24)), isNull);
-    packet.setInt32(16, 1, Endian.little);
+    packet.setInt32(20, 1, Endian.little);
     expect(decodeGalaxyWatchSample(GalaxyWatchChannel.ecg,
       packet.buffer.asUint8List()), isNull);
   });
