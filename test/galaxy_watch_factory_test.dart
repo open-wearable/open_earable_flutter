@@ -122,6 +122,9 @@ void main() {
     expect(sensors.length, 10);
     final ppg = sensors.singleWhere((s) => s.sensorName == 'PPG');
     expect(ppg.axisNames, ['Green', 'Red', 'Infrared']);
+    expect(ppg.relatedConfigurations.map((c) => c.name), [
+      'Continuous sensors (group)', 'PPG (BLE output)',
+    ]);
     final result = ppg.sensorStream.first;
     await Future<void>.delayed(Duration.zero);
     final bytes = ByteData(20)

@@ -157,8 +157,12 @@ class GalaxyWatchWearable extends Wearable
     }
     _sensors = List.unmodifiable(_channels.map((c) => _WatchSensor(
       channel: c, manager: _manager, deviceId: deviceId,
-      configuration: c == GalaxyWatchChannel.ecg ? _ecg :
-        (_routing[c.routingBit] ?? _continuous),
+      configurations: c == GalaxyWatchChannel.ecg
+          ? [_ecg]
+          : [
+              _continuous,
+              if (_routing.containsKey(c.routingBit)) _routing[c.routingBit]!,
+            ],
     )));
     _configurations = List.unmodifiable([
       if (_channels.any((c) => c != GalaxyWatchChannel.ecg)) _continuous,
@@ -273,9 +277,9 @@ class _WatchConfiguration extends SensorConfiguration<SensorConfigurationValue> 
 class _WatchSensor extends Sensor<SensorDoubleValue> {
   _WatchSensor({
     required this.channel, required this.manager, required this.deviceId,
-    required SensorConfiguration configuration,
+    required List<SensorConfiguration> configurations,
   }) : super(sensorName: channel.title, chartTitle: channel.title,
-    shortChartTitle: channel.title, relatedConfigurations: [configuration]);
+    shortChartTitle: channel.title, relatedConfigurations: configurations);
 
   final GalaxyWatchChannel channel;
   final BleGattManager manager;
