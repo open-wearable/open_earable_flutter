@@ -5,6 +5,10 @@ import 'package:flutter/foundation.dart';
 import 'package:open_earable_flutter/open_earable_flutter.dart';
 
 class Recorder {
+  // Shared monotonic clock for all recorders in the same app process.
+  // Its origin is process-local, not an absolute device timestamp.
+  static final Stopwatch _observationClock = Stopwatch()..start();
+
   final List<String> _columns;
   final List<String> Function(SensorValue)? _extraValues;
   final bool _includeRecorderReceiptTimestamp;
@@ -20,7 +24,10 @@ class Recorder {
     bool includeRecorderReceiptTimestamp = false,
   })  : _columns = [
           'timestamp', ...columns, ...extraColumns,
-          if (includeRecorderReceiptTimestamp) 'recorder_received_unix_us',
+          if (includeRecorderReceiptTimestamp) ...[
+            'recorder_received_unix_us',
+            'recorder_observed_monotonic_us',
+          ],
         ],
         _extraValues = extraValues,
         _includeRecorderReceiptTimestamp = includeRecorderReceiptTimestamp {
@@ -113,7 +120,10 @@ class Recorder {
       ...value.valueStrings,
       ...?_extraValues?.call(value),
       // Host observation at Recorder stream callback, not device sample time.
-      if (_includeRecorderReceiptTimestamp) DateTime.now().microsecondsSinceEpoch.toString(),
+      if (_includeRecorderReceiptTimestamp) ...[
+        DateTime.now().microsecondsSinceEpoch.toString(),
+        _observationClock.elapsedMicroseconds.toString(),
+      ],
     ];
     return values.join(',');
   }

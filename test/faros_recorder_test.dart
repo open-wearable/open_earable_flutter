@@ -20,11 +20,14 @@ void main() {
       await stream.close();
       await recorder.stop();
       final lines = await file.readAsLines();
-      expect(lines.first, 'timestamp,value,recorder_received_unix_us');
+      expect(lines.first,
+          'timestamp,value,recorder_received_unix_us,recorder_observed_monotonic_us');
       final values = lines.last.split(',');
       expect(values.take(2).toList(), ['12345', '1.25']);
-      final hostUs = int.parse(values.last);
+      final hostUs = int.parse(values[2]);
+      final monotonicUs = int.parse(values[3]);
       expect(hostUs, greaterThan(1700000000000000));
+      expect(monotonicUs, greaterThanOrEqualTo(0));
     } finally {
       await recorder.stop();
       await folder.delete(recursive: true);
