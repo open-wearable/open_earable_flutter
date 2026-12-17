@@ -7,6 +7,9 @@ import '../../managers/ble_gatt_manager.dart';
 import '../capabilities/battery_level.dart';
 import '../capabilities/sensor.dart';
 import '../capabilities/sensor_configuration.dart';
+import '../capabilities/sensor_configuration_specializations/configurable_sensor_configuration.dart';
+import '../capabilities/sensor_configuration_specializations/sensor_frequency_configuration.dart';
+import '../capabilities/sensor_configuration_specializations/streamable_sensor_configuration.dart';
 import '../capabilities/sensor_configuration_manager.dart';
 import '../capabilities/sensor_manager.dart';
 import '../wearable_factory.dart';
@@ -101,17 +104,16 @@ class GalaxyWatchWearable extends Wearable
     required this.deviceId, required BleGattManager manager,
     required List<GalaxyWatchChannel> channels,
   }) : _manager = manager, _channels = List.unmodifiable(channels) {
-    _continuous = _WatchConfiguration('Continuous sensors (group)', _send, 0x01, 0x02);
     _ecg = _WatchConfiguration('ECG (on demand)', _send, 0x10, 0x1f);
     addDisconnectListener(() { unawaited(_dispose()); });
   }
 
   final BleGattManager _manager;
   final List<GalaxyWatchChannel> _channels;
-  final Map<int, _WatchConfiguration> _routing = {};
+  final Map<int, _WatchOutputConfiguration> _routing = {};
   @override
   final String deviceId;
-  late final _WatchConfiguration _continuous, _ecg;
+  late final _WatchConfiguration _ecg;
   late final List<Sensor> _sensors;
   late final List<SensorConfiguration> _configurations;
   final _statuses = StreamController<GalaxyWatchStatus>.broadcast();
@@ -146,26 +148,42 @@ class GalaxyWatchWearable extends Wearable
     } catch (error) {
       logger.w('Galaxy Watch initial status request failed: $error');
     }
-    if (_latest?.routingMask != null) {
-      for (final channel in _channels) {
-        final bit = channel.routingBit;
-        if (bit == null) continue;
-        final name = bit == 1 ? 'HR / IBI' : channel.title;
-        _routing.putIfAbsent(bit, () => _WatchConfiguration(
-          '$name (BLE output)', _send, 0x30 + bit, 0x40 + bit));
-      }
+    // The research companion reports the per-sensor routing extension.
+    // Without it an old companion still needs the hidden group switch:
+    // never claim the new per-sensor UX works against that firmware.
+    if (_latest?.routingMask == null) {
+      throw StateError(
+        'Galaxy Watch companion does not support per-sensor controls. '
+        'Install the current OpenWearables DCES Wear OS companion.',
+      );
+    }
+    for (final channel in _channels) {
+      final bit = channel.routingBit;
+      if (bit == null || _routing.containsKey(bit)) continue;
+      final name = bit == 1 ? 'HR / IBI' : channel.title;
+      // Fixed native Samsung tracker rates from the Health Sensor SDK
+      // data specifications. Android sensors are sampled by the OS at
+      // its requested delay; do not manufacture a guaranteed rate.
+      final double? nominalHz = switch (bit) {
+        0 || 2 => 25.0,
+        1 => 1.0,
+        _ => null,
+      };
+      _routing[bit] = _WatchOutputConfiguration(
+        name: name,
+        send: _send,
+        bit: bit,
+        nominalFrequencyHz: nominalHz,
+      );
     }
     _sensors = List.unmodifiable(_channels.map((c) => _WatchSensor(
       channel: c, manager: _manager, deviceId: deviceId,
-      configurations: c == GalaxyWatchChannel.ecg
-          ? [_ecg]
-          : [
-              _continuous,
-              if (_routing.containsKey(c.routingBit)) _routing[c.routingBit]!,
-            ],
+      configurations: [
+        if (c == GalaxyWatchChannel.ecg) _ecg
+        else if (_routing.containsKey(c.routingBit)) _routing[c.routingBit]!,
+      ],
     )));
     _configurations = List.unmodifiable([
-      if (_channels.any((c) => c != GalaxyWatchChannel.ecg)) _continuous,
       ..._routing.values,
       if (_channels.contains(GalaxyWatchChannel.ecg)) _ecg,
     ]);
@@ -194,11 +212,11 @@ class GalaxyWatchWearable extends Wearable
   List<SensorConfiguration> get sensorConfigurations => _configurations;
 
   Map<SensorConfiguration, SensorConfigurationValue> _configurationState(GalaxyWatchStatus s) => {
-    if (_configurations.contains(_continuous)) _continuous: s.streaming ? _continuous.on : _continuous.offValue!,
-    if (_configurations.contains(_ecg)) _ecg: s.ecgActive ? _ecg.on : _ecg.offValue!,
+    if (_configurations.contains(_ecg))
+      _ecg: s.ecgActive ? _ecg.on : _ecg.offValue!,
     if (s.routingMask != null)
       for (final entry in _routing.entries)
-        entry.value: (s.routingMask! & (1 << entry.key)) != 0
+        entry.value: s.streaming && (s.routingMask! & (1 << entry.key)) != 0
             ? entry.value.on : entry.value.offValue!,
   };
 
@@ -249,6 +267,101 @@ class GalaxyWatchWearable extends Wearable
       try { await _manager.disconnect(deviceId); } finally { await _dispose(); }
     }
   }
+}
+
+/// Ring-compatible per-stream settings. Enabling the BLE target is sufficient:
+/// the Wear OS companion starts the continuous Samsung/Android group on demand.
+/// Fixed rates are *nominal*, not arbitrary commands sent to Samsung.
+class _WatchOutputConfiguration extends SensorConfiguration<_WatchOutputValue>
+    implements ConfigurableSensorConfiguration<_WatchOutputValue> {
+  _WatchOutputConfiguration({
+    required String name,
+    required this.send,
+    required this.bit,
+    required double? nominalFrequencyHz,
+  }) : this._(
+          name,
+          send,
+          bit,
+          nominalFrequencyHz == null
+              ? _WatchOutputValue(const {})
+              : _WatchRateValue(nominalFrequencyHz, const {}),
+          nominalFrequencyHz == null
+              ? _WatchOutputValue(const {StreamSensorConfigOption()})
+              : _WatchRateValue(nominalFrequencyHz, const {StreamSensorConfigOption()}),
+        );
+
+  _WatchOutputConfiguration._(
+    String name, this.send, this.bit, _WatchOutputValue off, this.on,
+  ) : super(name: name, values: [off, on], offValue: off);
+
+  final Future<void> Function(int) send;
+  final int bit;
+  final _WatchOutputValue on;
+
+  @override
+  Set<SensorConfigurationOption> get availableOptions =>
+      const {StreamSensorConfigOption()};
+
+  @override
+  void setConfiguration(_WatchOutputValue configuration) {
+    if (!values.contains(configuration)) {
+      throw ArgumentError.value(configuration, 'configuration');
+    }
+    final enabled = configuration.options.any((o) => o is StreamSensorConfigOption);
+    unawaited(send((enabled ? 0x30 : 0x40) + bit).catchError((Object error) {
+      logger.w('Galaxy Watch $name route update failed: $error');
+    }));
+  }
+}
+
+class _WatchOutputValue extends SensorConfigurationValue
+    implements ConfigurableSensorConfigurationValue {
+  _WatchOutputValue(this.options)
+      : super(key: options.any((o) => o is StreamSensorConfigOption) ? 'On' : 'Off');
+
+  @override
+  final Set<SensorConfigurationOption> options;
+
+  @override
+  _WatchOutputValue withoutOptions() => _WatchOutputValue(const {});
+
+  @override
+  bool operator ==(Object other) =>
+      other is _WatchOutputValue &&
+      other.key == key &&
+      other.options.length == options.length &&
+      other.options.containsAll(options);
+
+  @override
+  int get hashCode => Object.hash(key, Object.hashAllUnordered(options));
+}
+
+/// Two variants at the one hardware-supported frequency, exactly as with
+/// OpenRing: no user-selectable Samsung tracker sample rate is invented.
+class _WatchRateValue extends SensorFrequencyConfigurationValue
+    implements _WatchOutputValue {
+  _WatchRateValue(double hz, this.options)
+      : super(frequencyHz: hz, key: '${hz}Hz ${options.isEmpty ? "off" : "stream"}');
+
+  @override
+  final Set<SensorConfigurationOption> options;
+
+  @override
+  bool get streamData => options.any((o) => o is StreamSensorConfigOption);
+
+  @override
+  _WatchRateValue withoutOptions() => _WatchRateValue(frequencyHz, const {});
+
+  @override
+  bool operator ==(Object other) =>
+      other is _WatchRateValue &&
+      other.frequencyHz == frequencyHz &&
+      other.options.length == options.length &&
+      other.options.containsAll(options);
+
+  @override
+  int get hashCode => Object.hash(frequencyHz, Object.hashAllUnordered(options));
 }
 
 class _WatchConfiguration extends SensorConfiguration<SensorConfigurationValue> {
