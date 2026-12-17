@@ -276,8 +276,8 @@ class _WatchOutputConfiguration extends SensorConfiguration<_WatchOutputValue>
     implements ConfigurableSensorConfiguration<_WatchOutputValue> {
   _WatchOutputConfiguration({
     required String name,
-    required this.send,
-    required this.bit,
+    required Future<void> Function(int) send,
+    required int bit,
     required double? nominalFrequencyHz,
   }) : this._(
           name,
